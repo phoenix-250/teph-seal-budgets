@@ -646,10 +646,10 @@ function render() {
   $("#who").disabled = !!g;
   $(".month").hidden = !!g;
   const vw = $("#view");
-  if (g) { vw.innerHTML = g; vw.dataset.tab = ""; $("#nav").hidden = true; bindGate(); return; }
+  if (g) { vw.innerHTML = g; vw.dataset.view = ""; $("#nav").hidden = true; bindGate(); return; }
   if (!tabs.some((t) => t[0] === S.tab)) S.tab = tabs[0][0];
-  const typing = vw.dataset.tab === S.tab && vw.querySelector("form") && vw.contains(document.activeElement) && document.activeElement.matches("input,select");
-  if (!typing) { vw.innerHTML = VIEWS[S.tab](); vw.dataset.tab = S.tab; bindView(); }
+  const typing = vw.dataset.view === S.tab && vw.querySelector("form") && vw.contains(document.activeElement) && document.activeElement.matches("input,select");
+  if (!typing) { vw.innerHTML = VIEWS[S.tab](); vw.dataset.view = S.tab; bindView(); }
   $("#nav").hidden = false;
   $("#navIn").style.gridTemplateColumns = `repeat(${tabs.length},1fr)`;
   $("#navIn").innerHTML = tabs.map(([k, l]) => `<button type="button" data-tab="${k}" ${k === S.tab ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">${ICON[k]}</svg>${l}</button>`).join("");

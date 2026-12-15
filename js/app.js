@@ -114,47 +114,33 @@ function heroBlock(stores, title) {
     <div class="label">${esc(title)}${S.cat !== "all" ? " · " + esc(catName(S.cat)) : ""}</div>
     <div><div class="hero-big num">${money(left)}</div><div class="hero-sub">left · ${money(spent)} spent of ${money(budget)}</div></div>
     ${bar(spent, budget, p.pct, st)}
-    <div class="legend"><span>${paceTxt}${p.now ? " · line shows where spend should be" : ""}</span><span>${budget > 0 ? Math.round((spent / budget) * 100) : 0}% used</span></div>
+    <div class="legend"><span>${paceTxt}</span><span>${budget > 0 ? Math.round((spent / budget) * 100) : 0}% used</span></div>
     <div class="hero-stats">
       <div><span class="label">Projected</span><b class="num ${proj && proj > budget ? "bad" : ""}">${proj ? money(proj) : "—"}</b></div>
-      <div><span class="label">Stores</span><b class="num">${stores.length}</b></div>
       <div><span class="label">Over budget</span><b class="num ${over ? "bad" : ""}">${over}</b></div>
     </div></section>`;
-}
-function catChips() {
-  return `<div class="chips" role="group" aria-label="Category filter">
-    <button class="chip" data-cat="all" aria-pressed="${S.cat === "all"}">All categories</button>
-    ${activeCats().map((c) => `<button class="chip" data-cat="${esc(c.id)}" aria-pressed="${S.cat === c.id}">${esc(c.name)}</button>`).join("")}</div>`;
 }
 function catCards(stores) {
   const p = pace(), ids = stores.map((s) => s.id);
   return `<section class="cats" aria-label="By category">${activeCats().map((c) => {
     const b = stores.reduce((a, s) => a + budgetOf(s, [c.id]), 0), sp = spentOf(ids, [c.id]);
-    return `<button class="cat" data-cat="${esc(c.id)}"><div class="label">${esc(c.name)}</div><div class="cat-amt num ${sp > b ? "bad" : ""}">${money(b - sp)}</div><div class="cat-of num">left of ${money(b)}</div>${bar(sp, b, p.pct, status(sp, b, p.pct))}</button>`;
+    return `<button class="cat" data-cat="${esc(c.id)}" aria-pressed="${S.cat === c.id}"><div class="label">${esc(c.name)}</div><div class="cat-amt num ${sp > b ? "bad" : ""}">${money(b - sp)}</div><div class="cat-of num">left of ${money(b)}</div>${bar(sp, b, p.pct, status(sp, b, p.pct))}</button>`;
   }).join("")}</section>`;
 }
 function storeRow(s, showMgr) {
   const p = pace(), fc = filterCats(), sp = spentOf([s.id], fc), b = budgetOf(s, fc), k = status(sp, b, p.pct);
   return `<button class="row" data-store="${esc(s.id)}">
     <div style="min-width:0"><div class="row-name">${esc(s.name)}</div><div class="row-meta">${showMgr ? esc(nameOf(s.manager_id)) : money(b - sp) + " left"}</div></div>
-    <div class="right"><div class="row-amt num">${money(sp)} / ${money(b)}</div><span class="pill ${k}">${STXT[k]}</span></div>
+    <div class="right"><div class="row-amt num">${money(sp)} / ${money(b)}</div>${k !== "good" ? `<span class="pill ${k}">${STXT[k]}</span>` : ""}</div>
     ${bar(sp, b, p.pct, k)}</button>`;
-}
-function alertsBlock(stores) {
-  const p = pace(), fc = filterCats();
-  const hot = stores.map((s) => { const sp = spentOf([s.id], fc), b = budgetOf(s, fc); return { s, sp, b, k: status(sp, b, p.pct) }; })
-    .filter((x) => x.k !== "good").sort((a, b) => rank(b.s) - rank(a.s));
-  if (!hot.length) return "";
-  return `<section class="sec"><div class="sec-head"><h2>Needs attention</h2><span class="hint">${hot.length} store${hot.length > 1 ? "s" : ""}</span></div>
-  <div class="alerts">${hot.slice(0, 6).map((x) => `<button class="alert ${x.k === "warn" ? "warn" : ""}" data-store="${esc(x.s.id)}"><span><b>${STXT[x.k]}</b> · ${esc(x.s.name)}${seesAll() ? ` <span class="hint">· ${esc(nameOf(x.s.manager_id))}</span>` : ""}</span><span class="num">${x.k === "bad" ? money(x.sp - x.b) + " over" : Math.round((x.sp / (x.b || 1)) * 100) + "% used"}</span></button>`).join("")}</div></section>`;
 }
 function recentBlock(stores) {
   const ids = new Set(stores.map((s) => s.id));
   const items = [
     ...S.spend.filter((e) => ids.has(e.store_id)).map((e) => ({ t: "s", e })),
     ...S.moves.filter((m) => ids.has(m.from_store) || ids.has(m.to_store)).map((m) => ({ t: "m", e: m })),
-  ].sort((a, b) => String(b.e.created_at).localeCompare(String(a.e.created_at))).slice(0, 8);
-  return `<section class="sec"><div class="sec-head"><h2>Latest activity</h2><button class="btn ghost sm" data-act="csv">Export ${esc(S.month.toLocaleDateString("en-US", { month: "short" }))} CSV</button></div>
+  ].sort((a, b) => String(b.e.created_at).localeCompare(String(a.e.created_at))).slice(0, 5);
+  return `<section class="sec"><div class="sec-head"><h2>Latest activity</h2><button class="link" data-act="csv">Export ${esc(S.month.toLocaleDateString("en-US", { month: "short" }))} CSV</button></div>
   <div class="list">${items.length ? items.map((x) => (x.t === "s" ? txRow(x.e, false) : moveRow(x.e))).join("") : `<div class="empty">Nothing logged for ${monthLabel()} yet.</div>`}</div></section>`;
 }
 function txRow(e, inStore) {
@@ -163,13 +149,13 @@ function txRow(e, inStore) {
   const title = e.employee_name ? `${esc(e.employee_name)} · ${esc(e.item || "Pay")}` : esc(e.item || "Purchase");
   const hrs = e.hours ? `<span>${esc(+e.hours)} hrs × ${money2(num(e.rate))}</span>·` : "";
   return `<div class="tx"><div class="tx-item">${title}</div><div class="tx-amt num">${money2(num(e.amount))}</div>
-    <div class="tx-meta"><span class="pill neutral">${esc(catName(e.category_id))}</span>${e.processed ? `<span class="pill good">In payroll</span>` : ""}${hrs}${inStore ? "" : `<span>${esc(storeName(e.store_id))}</span>·`}<span>${esc(d)}</span>${e.vendor ? `·<span>${esc(e.vendor)}</span>` : ""}·<span>${esc(nameOf(e.created_by))}</span></div>
+    <div class="tx-meta"><span>${esc(catName(e.category_id))}</span>·${hrs}${inStore ? "" : `<span>${esc(storeName(e.store_id))}</span>·`}<span>${esc(d)}</span>${e.vendor ? `·<span>${esc(e.vendor)}</span>` : ""}${e.processed ? `<span class="pill good">In payroll</span>` : ""}</div>
     ${canDel ? `<button class="link" data-del="spend" data-id="${esc(e.id)}">Remove</button>` : ""}</div>`;
 }
 function moveRow(m) {
   const canDel = isAdmin() || m.created_by === S.me.id;
   return `<div class="tx"><div class="tx-item">Moved ${esc(catName(m.category_id))} budget</div><div class="tx-amt move num">${money2(num(m.amount))}</div>
-    <div class="tx-meta"><span class="pill acc">Reallocation</span><span>${esc(storeName(m.from_store))} → ${esc(storeName(m.to_store))}</span>·<span>${esc(nameOf(m.created_by))}</span>${m.note ? `·<span>${esc(m.note)}</span>` : ""}</div>
+    <div class="tx-meta"><span>${esc(storeName(m.from_store))} → ${esc(storeName(m.to_store))}</span>${m.note ? `·<span>${esc(m.note)}</span>` : ""}</div>
     ${canDel ? `<button class="link" data-del="moves" data-id="${esc(m.id)}">Undo</button>` : ""}</div>`;
 }
 
@@ -183,20 +169,20 @@ function vMarket() {
     const keys = Object.keys(groups).sort((a, b) => (!a) - (!b) || nameOf(a).localeCompare(nameOf(b)));
     body = keys.map((k) => {
       const g = groups[k], fc = filterCats(), b = g.reduce((a, s) => a + budgetOf(s, fc), 0), sp = spentOf(g.map((s) => s.id), fc), st = status(sp, b, pace().pct);
-      return `<div class="group-head"><b>${esc(nameOf(k || null))}</b><span class="num" style="font-size:13px">${money(sp)} / ${money(b)} <span class="pill ${st}">${STXT[st]}</span></span></div>${g.sort((a, b) => rank(b) - rank(a)).map((s) => storeRow(s, false)).join("")}`;
+      return `<div class="group-head"><b>${esc(nameOf(k || null))}</b><span class="num" style="font-size:13px">${money(sp)} / ${money(b)}${st !== "good" ? ` <span class="pill ${st}">${STXT[st]}</span>` : ""}</span></div>${g.sort((a, b) => rank(b) - rank(a)).map((s) => storeRow(s, false)).join("")}`;
     }).join("");
   } else body = [...stores].sort((a, b) => a.name.localeCompare(b.name)).map((s) => storeRow(s, true)).join("");
-  return `${heroBlock(stores, (CFG.MARKET || "Market") + " · left to spend")}${catChips()}${S.cat === "all" ? catCards(stores) : ""}${alertsBlock(stores)}
+  return `${heroBlock(stores, (CFG.MARKET || "Market") + " · left to spend")}${catCards(stores)}
   <section class="sec"><div class="sec-head"><h2>Stores</h2>
     <div class="seg" role="radiogroup" aria-label="Group stores"><input type="radio" name="grp" id="g-m" value="manager" ${S.group === "manager" ? "checked" : ""}><label for="g-m">By manager</label><input type="radio" name="grp" id="g-a" value="all" ${S.group === "all" ? "checked" : ""}><label for="g-a">All stores</label></div></div>
     <div class="list">${body}</div></section>
-  ${isAdmin() ? `<div class="btn-row"><button class="btn ghost" data-act="move">Move money between stores</button></div>` : ""}
+  ${isAdmin() ? `<div><button class="btn ghost sm" data-act="move">Move money between stores</button></div>` : ""}
   ${recentBlock(stores)}`;
 }
 function vHome() {
   const stores = visibleStores();
   if (!stores.length) return `<div class="card"><h2>No stores assigned yet</h2><p class="hint">Once your stores are assigned to you, their budgets show up here. You can still log purchases for any store.</p><button class="btn" data-tab="log">Log a purchase</button></div>`;
-  return `${heroBlock(stores, `Your ${stores.length} store${stores.length > 1 ? "s" : ""} · left to spend`)}${catChips()}${S.cat === "all" ? catCards(stores) : ""}${alertsBlock(stores)}
+  return `${heroBlock(stores, `Your ${stores.length} store${stores.length > 1 ? "s" : ""} · left to spend`)}${catCards(stores)}
   <section class="sec"><div class="sec-head"><h2>Your stores</h2>${canMove() && stores.length > 1 ? `<button class="btn ghost sm" data-act="move">Move money</button>` : ""}</div>
   <div class="list">${[...stores].sort((a, b) => rank(b) - rank(a)).map((s) => storeRow(s, false)).join("")}</div></section>${recentBlock(stores)}`;
 }

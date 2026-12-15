@@ -42,11 +42,11 @@ const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY)
 const S = {
   mode: "loading",          // loading | login | locked | admin | district | manager
   me: null,                 // my profile row
-  cats: [], stores: [], budgets: {}, people: {}, spend: [], moves: [], employees: [],
+  cats: [], stores: [], people: {}, spend: [], employees: [], mkt: {}, mktErr: "",
   pay: { storeId: null, catId: null, empId: null, mode: "hours", qty: "", reason: "Extra job", note: "", date: todayISO, other: { first: "", init: "", rate: "" } },
   tab: null,
   month: new Date(today.getFullYear(), today.getMonth(), 1),
-  cat: "all", group: "manager", sheet: null, loadedFor: null,
+  sheet: null, loadedFor: null,
   payView: "log", queue: [], entered: [], queueErr: "",   // admin payroll list
 };
 
@@ -59,27 +59,18 @@ const monthLabel = () => S.month.toLocaleDateString("en-US", { month: "long", ye
 const isAdmin = () => S.mode === "admin";
 const seesAll = () => S.mode === "admin" || S.mode === "district";
 const visibleStores = () => (seesAll() ? S.stores : S.stores.filter((s) => s.manager_id === S.me.id));
-const canMove = () => isAdmin() || (S.mode === "manager" && S.me.can_move);
 const nameOf = (uid) => !uid ? "Unassigned" : uid === S.me?.id ? "You" : (S.people[uid]?.full_name || S.people[uid]?.email || "Former team member");
 const storeName = (id) => (S.stores.find((s) => s.id === id) || { name: "Removed store" }).name;
-const filterCats = () => (S.cat === "all" ? null : [S.cat]);
 const payCats = () => activeCats().filter((c) => c.pays_people);
 const purchaseCats = () => activeCats().filter((c) => !c.pays_people);
 const empName = (e) => `${e.first_name} ${e.last_initial}.`;
 const canEditEmps = (storeId) => isAdmin() || (S.mode === "manager" && S.stores.some((s) => s.id === storeId && s.manager_id === S.me.id));
 
-function budgetOf(store, catIds) {
-  const ids = catIds || activeCats().map((c) => c.id);
-  const base = S.budgets[store.id] || {};
-  let b = 0;
-  ids.forEach((c) => { b += num(base[c]); });
-  S.moves.forEach((m) => {
-    if (!ids.includes(m.category_id)) return;
-    if (m.to_store === store.id) b += num(m.amount);
-    if (m.from_store === store.id) b -= num(m.amount);
-  });
-  return b;
-}
+// One monthly budget per category for the whole market (categories.monthly_budget, migration 003).
+const catBudget = (c) => num(c && c.monthly_budget);
+// Market-wide spend per category this month (from the market_spent database function).
+const mktSpent = (catId) => num(S.mkt[catId]);
+const SHARE_FLAG = 1.25;   // flag a store that has used 25%+ more than its fair share (budget ÷ number of stores)
 function spentOf(storeIds, catIds) {
   const ids = catIds || activeCats().map((c) => c.id), set = new Set(storeIds);
   return S.spend.reduce((a, e) => a + (set.has(e.store_id) && ids.includes(e.category_id) ? num(e.amount) : 0), 0);
@@ -101,47 +92,45 @@ function bar(spent, budget, p, cls) {
   const w = budget > 0 ? Math.min(100, (spent / budget) * 100) : spent ? 100 : 0;
   return `<div class="bar" role="img" aria-label="${money(spent)} of ${money(budget)} used"><i class="${cls}" style="width:${w}%"></i>${p > 0 && p < 1 ? `<span class="pace" style="left:calc(${p * 100}% - 1px)"></span>` : ""}</div>`;
 }
-const rank = (s) => { const fc = filterCats(), b = budgetOf(s, fc), sp = spentOf([s.id], fc); return b > 0 ? sp / b : sp ? 9 : 0; };
-
 /* ---------- 4. Screens ---------- */
-function heroBlock(stores, title) {
-  const p = pace(), fc = filterCats(), ids = stores.map((s) => s.id);
-  const budget = stores.reduce((a, s) => a + budgetOf(s, fc), 0), spent = spentOf(ids, fc), left = budget - spent, st = status(spent, budget, p.pct);
+function heroBlock() {
+  const p = pace(), cats = activeCats();
+  const budget = cats.reduce((a, c) => a + catBudget(c), 0), spent = cats.reduce((a, c) => a + mktSpent(c.id), 0), st = status(spent, budget, p.pct);
   const proj = p.now && p.pct > 0.06 ? spent / p.pct : null;
-  const over = stores.filter((s) => spentOf([s.id], fc) > budgetOf(s, fc)).length;
   const paceTxt = p.pct === 0 ? "Month hasn't started" : p.pct === 1 ? "Month closed" : `Day ${p.day} of ${p.days}`;
+  const right = proj ? `On track for ${money(proj)}${budget > 0 && proj > budget ? " (over)" : ""}` : `${budget > 0 ? Math.round((spent / budget) * 100) : 0}% used`;
   return `<section class="hero" aria-label="Totals">
-    <div class="label">${esc(title)}${S.cat !== "all" ? " · " + esc(catName(S.cat)) : ""}</div>
-    <div><div class="hero-big num">${money(left)}</div><div class="hero-sub">left · ${money(spent)} spent of ${money(budget)}</div></div>
+    <div class="label">${esc(CFG.MARKET || "Market")} · left to spend</div>
+    <div><div class="hero-big num">${money(budget - spent)}</div><div class="hero-sub">${money(spent)} spent of ${money(budget)}</div></div>
     ${bar(spent, budget, p.pct, st)}
-    <div class="legend"><span>${paceTxt}</span><span>${budget > 0 ? Math.round((spent / budget) * 100) : 0}% used</span></div>
-    <div class="hero-stats">
-      <div><span class="label">Projected</span><b class="num ${proj && proj > budget ? "bad" : ""}">${proj ? money(proj) : "—"}</b></div>
-      <div><span class="label">Over budget</span><b class="num ${over ? "bad" : ""}">${over}</b></div>
-    </div></section>`;
+    <div class="legend"><span>${paceTxt}</span><span>${right}</span></div></section>`;
 }
-function catCards(stores) {
-  const p = pace(), ids = stores.map((s) => s.id);
+function catCards() {
+  const p = pace();
   return `<section class="cats" aria-label="By category">${activeCats().map((c) => {
-    const b = stores.reduce((a, s) => a + budgetOf(s, [c.id]), 0), sp = spentOf(ids, [c.id]);
-    return `<button class="cat" data-cat="${esc(c.id)}" aria-pressed="${S.cat === c.id}"><div class="label">${esc(c.name)}</div><div class="cat-amt num ${sp > b ? "bad" : ""}">${money(b - sp)}</div><div class="cat-of num">left of ${money(b)}</div>${bar(sp, b, p.pct, status(sp, b, p.pct))}</button>`;
+    const b = catBudget(c), sp = mktSpent(c.id), k = status(sp, b, p.pct);
+    return `<button class="cat" data-catsheet="${esc(c.id)}"><div class="cat-top"><span class="label">${esc(c.name)}</span>${k !== "good" ? `<span class="pill ${k}">${STXT[k]}</span>` : ""}</div><div class="cat-amt num ${sp > b ? "bad" : ""}">${money(b - sp)}</div><div class="cat-of num">left of ${money(b)}</div>${bar(sp, b, p.pct, k)}</button>`;
   }).join("")}</section>`;
 }
-function storeRow(s, showMgr) {
-  const p = pace(), fc = filterCats(), sp = spentOf([s.id], fc), b = budgetOf(s, fc), k = status(sp, b, p.pct);
-  return `<button class="row" data-store="${esc(s.id)}">
-    <div style="min-width:0"><div class="row-name">${esc(s.name)}</div><div class="row-meta">${showMgr ? esc(nameOf(s.manager_id)) : money(b - sp) + " left"}</div></div>
-    <div class="right"><div class="row-amt num">${money(sp)} / ${money(b)}</div>${k !== "good" ? `<span class="pill ${k}">${STXT[k]}</span>` : ""}</div>
-    ${bar(sp, b, p.pct, k)}</button>`;
+// Stores that have used noticeably more than their fair share (budget ÷ number of stores). Admin/district only.
+function aboveShare() {
+  if (!seesAll() || !S.stores.length) return [];
+  const n = S.stores.length, out = [];
+  activeCats().forEach((c) => {
+    const share = catBudget(c) / n; if (!(share > 0)) return;
+    S.stores.forEach((s) => { const sp = spentOf([s.id], [c.id]); if (sp > share * SHARE_FLAG) out.push({ s, c, sp, share }); });
+  });
+  return out.sort((a, b) => b.sp / b.share - a.sp / a.share);
 }
-function recentBlock(stores) {
-  const ids = new Set(stores.map((s) => s.id));
-  const items = [
-    ...S.spend.filter((e) => ids.has(e.store_id)).map((e) => ({ t: "s", e })),
-    ...S.moves.filter((m) => ids.has(m.from_store) || ids.has(m.to_store)).map((m) => ({ t: "m", e: m })),
-  ].sort((a, b) => String(b.e.created_at).localeCompare(String(a.e.created_at))).slice(0, 5);
-  return `<section class="sec"><div class="sec-head"><h2>Latest activity</h2><button class="link" data-act="csv">Export ${esc(S.month.toLocaleDateString("en-US", { month: "short" }))} CSV</button></div>
-  <div class="list">${items.length ? items.map((x) => (x.t === "s" ? txRow(x.e, false) : moveRow(x.e))).join("") : `<div class="empty">Nothing logged for ${monthLabel()} yet.</div>`}</div></section>`;
+function shareBlock() {
+  const hot = aboveShare(); if (!hot.length) return "";
+  return `<section class="sec"><div class="sec-head"><h2>Above their share</h2><span class="hint">Share = budget ÷ ${S.stores.length} stores</span></div>
+    <div class="list">${hot.slice(0, 5).map((x) => `<button class="row" data-catsheet="${esc(x.c.id)}"><div style="min-width:0"><div class="row-name">${esc(x.s.name)}</div><div class="row-meta num">${esc(x.c.name)} · share ${money(x.share)}</div></div><div class="row-amt num">${money(x.sp)}</div></button>`).join("")}</div></section>`;
+}
+function recentBlock() {
+  const items = [...S.spend].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 5);
+  return `<section class="sec"><div class="sec-head"><h2>${seesAll() ? "Latest activity" : "Your stores' activity"}</h2><button class="link" data-act="csv">Export ${esc(S.month.toLocaleDateString("en-US", { month: "short" }))} CSV</button></div>
+  <div class="list">${items.length ? items.map((e) => txRow(e, false)).join("") : `<div class="empty">Nothing logged for ${monthLabel()} yet.</div>`}</div></section>`;
 }
 function txRow(e, inStore) {
   const d = e.spent_on ? new Date(e.spent_on + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "";
@@ -152,39 +141,11 @@ function txRow(e, inStore) {
     <div class="tx-meta"><span>${esc(catName(e.category_id))}</span>·${hrs}${inStore ? "" : `<span>${esc(storeName(e.store_id))}</span>·`}<span>${esc(d)}</span>${e.vendor ? `·<span>${esc(e.vendor)}</span>` : ""}${e.processed ? `<span class="pill good">In payroll</span>` : ""}</div>
     ${canDel ? `<button class="link" data-del="spend" data-id="${esc(e.id)}">Remove</button>` : ""}</div>`;
 }
-function moveRow(m) {
-  const canDel = isAdmin() || m.created_by === S.me.id;
-  return `<div class="tx"><div class="tx-item">Moved ${esc(catName(m.category_id))} budget</div><div class="tx-amt move num">${money2(num(m.amount))}</div>
-    <div class="tx-meta"><span>${esc(storeName(m.from_store))} → ${esc(storeName(m.to_store))}</span>${m.note ? `·<span>${esc(m.note)}</span>` : ""}</div>
-    ${canDel ? `<button class="link" data-del="moves" data-id="${esc(m.id)}">Undo</button>` : ""}</div>`;
-}
-
-function vMarket() {
-  const stores = S.stores;
-  if (!stores.length) return `<div class="card"><h2>No stores yet</h2><p class="hint">Add your shops and their monthly budgets to see the market snapshot.</p>${isAdmin() ? `<button class="btn" data-tab="stores">Add stores</button>` : ""}</div>`;
-  let body;
-  if (S.group === "manager") {
-    const groups = {};
-    stores.forEach((s) => { (groups[s.manager_id || ""] = groups[s.manager_id || ""] || []).push(s); });
-    const keys = Object.keys(groups).sort((a, b) => (!a) - (!b) || nameOf(a).localeCompare(nameOf(b)));
-    body = keys.map((k) => {
-      const g = groups[k], fc = filterCats(), b = g.reduce((a, s) => a + budgetOf(s, fc), 0), sp = spentOf(g.map((s) => s.id), fc), st = status(sp, b, pace().pct);
-      return `<div class="group-head"><b>${esc(nameOf(k || null))}</b><span class="num" style="font-size:13px">${money(sp)} / ${money(b)}${st !== "good" ? ` <span class="pill ${st}">${STXT[st]}</span>` : ""}</span></div>${g.sort((a, b) => rank(b) - rank(a)).map((s) => storeRow(s, false)).join("")}`;
-    }).join("");
-  } else body = [...stores].sort((a, b) => a.name.localeCompare(b.name)).map((s) => storeRow(s, true)).join("");
-  return `${heroBlock(stores, (CFG.MARKET || "Market") + " · left to spend")}${catCards(stores)}
-  <section class="sec"><div class="sec-head"><h2>Stores</h2>
-    <div class="seg" role="radiogroup" aria-label="Group stores"><input type="radio" name="grp" id="g-m" value="manager" ${S.group === "manager" ? "checked" : ""}><label for="g-m">By manager</label><input type="radio" name="grp" id="g-a" value="all" ${S.group === "all" ? "checked" : ""}><label for="g-a">All stores</label></div></div>
-    <div class="list">${body}</div></section>
-  ${isAdmin() ? `<div><button class="btn ghost sm" data-act="move">Move money between stores</button></div>` : ""}
-  ${recentBlock(stores)}`;
-}
 function vHome() {
-  const stores = visibleStores();
-  if (!stores.length) return `<div class="card"><h2>No stores assigned yet</h2><p class="hint">Once your stores are assigned to you, their budgets show up here. You can still log purchases for any store.</p><button class="btn" data-tab="log">Log a purchase</button></div>`;
-  return `${heroBlock(stores, `Your ${stores.length} store${stores.length > 1 ? "s" : ""} · left to spend`)}${catCards(stores)}
-  <section class="sec"><div class="sec-head"><h2>Your stores</h2>${canMove() && stores.length > 1 ? `<button class="btn ghost sm" data-act="move">Move money</button>` : ""}</div>
-  <div class="list">${[...stores].sort((a, b) => rank(b) - rank(a)).map((s) => storeRow(s, false)).join("")}</div></section>${recentBlock(stores)}`;
+  if (!activeCats().length) return `<div class="card"><h2>No categories yet</h2><p class="hint">${isAdmin() ? "Add categories and their monthly budgets in Settings." : "Your admin hasn't set up budgets yet."}</p>${isAdmin() ? `<button class="btn" data-tab="settings">Open Settings</button>` : ""}</div>`;
+  const needsDb = S.mktErr && isAdmin() ? `<div class="card"><h3>Database update needed</h3><p class="hint" style="margin:0">Run migration 003 in Supabase (SQL Editor) to turn on market-wide budgets.</p></div>` : "";
+  const noBudget = isAdmin() && !S.mktErr && activeCats().every((c) => !(catBudget(c) > 0)) ? `<div class="card"><p class="hint" style="margin:0">Set each category's monthly budget in Settings.</p><button class="btn sm" data-tab="settings">Open Settings</button></div>` : "";
+  return `${needsDb}${heroBlock()}${noBudget}${catCards()}${shareBlock()}${recentBlock()}`;
 }
 function vLog() {
   if (!S.stores.length) return `<div class="card"><h2>Log a purchase</h2><p class="hint">No stores have been set up yet.</p></div>`;
@@ -210,34 +171,22 @@ function vLog() {
     <div class="msg" id="f-msg" role="status"></div>
   </form>`;
 }
-function vStores() {
-  const totals = {};
-  activeCats().forEach((c) => { totals[c.id] = S.stores.reduce((a, s) => a + num((S.budgets[s.id] || {})[c.id]), 0); });
-  const grand = Object.values(totals).reduce((a, b) => a + b, 0);
-  const archived = S.cats.filter((c) => c.archived);
-  return `<section class="card"><div class="sec-head"><h2>Categories</h2><span class="hint num">${money(grand)} / month across all stores</span></div>
-    <div class="list">${activeCats().map((c) => `<div class="row"><div><div class="row-name">${esc(c.name)}</div><div class="row-meta num">${money(totals[c.id])} / month total · <button class="link" data-act="toggle-pay-cat" data-id="${esc(c.id)}">${c.pays_people ? "Paid to employees (Pay tab)" : "Purchases (Log tab)"}</button></div></div>
-      <div class="btn-row" style="flex-wrap:nowrap"><button class="btn ghost sm" data-act="rename-cat" data-id="${esc(c.id)}">Rename</button><button class="btn danger sm" data-act="archive-cat" data-id="${esc(c.id)}">Remove</button></div></div>`).join("") || `<div class="empty">No categories.</div>`}</div>
-    <form id="catForm" class="btn-row" novalidate><input id="cat-new" maxlength="30" placeholder="New category name" style="flex:2;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg)"><button class="btn" type="submit">Add</button></form>
-    ${archived.length ? `<div class="hint">Removed: ${archived.map((c) => `${esc(c.name)} <button class="link" data-act="restore-cat" data-id="${esc(c.id)}">restore</button>`).join(" · ")}. Removed categories drop out of every budget and total; past purchases stay in history.</div>` : `<div class="hint">Removing a category drops it from every budget and total right away. You can restore it.</div>`}
-    <div class="msg" id="cat-msg" role="status"></div>
+function vSettings() {
+  const cats = activeCats(), total = cats.reduce((a, c) => a + catBudget(c), 0), archived = S.cats.filter((c) => c.archived);
+  const people = Object.keys(S.people).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+  return `<section class="sec"><div class="sec-head"><h2>Monthly budgets</h2><button class="btn sm" data-act="edit-cat" data-id="new">Add category</button></div>
+    <div class="list">${cats.map((c) => `<button class="row" data-act="edit-cat" data-id="${esc(c.id)}"><div style="min-width:0"><div class="row-name">${esc(c.name)}</div><div class="row-meta">${c.pays_people ? "Employee pay · Pay tab" : "Purchases tab"}</div></div><div class="row-amt num">${money(catBudget(c))}</div></button>`).join("") || `<div class="empty">No categories yet.</div>`}
+      ${cats.length ? `<div class="group-head"><b>Whole market</b><span class="num">${money(total)} / month</span></div>` : ""}</div>
+    ${archived.length ? `<div class="hint">Removed: ${archived.map((c) => `${esc(c.name)} <button class="link" data-act="restore-cat" data-id="${esc(c.id)}">restore</button>`).join(" · ")}</div>` : ""}
   </section>
-  <section class="sec"><div class="sec-head"><h2>Stores &amp; monthly budgets</h2><button class="btn sm" data-act="edit-store" data-id="new">Add store</button></div>
-    <div class="list">${S.stores.length ? [...S.stores].sort((a, b) => a.name.localeCompare(b.name)).map((s) => {
-      const base = activeCats().reduce((a, c) => a + num((S.budgets[s.id] || {})[c.id]), 0);
-      return `<div class="row"><div><div class="row-name">${esc(s.name)}</div><div class="row-meta">${esc(nameOf(s.manager_id))} · <span class="num">${money(base)}</span>/mo</div></div>
-      <button class="btn ghost sm" data-act="edit-store" data-id="${esc(s.id)}">Edit</button></div>`; }).join("") : `<div class="empty">No stores yet. Add your first store.</div>`}</div>
+  <section class="sec"><div class="sec-head"><h2>Stores</h2><button class="btn sm" data-act="edit-store" data-id="new">Add store</button></div>
+    <div class="list">${S.stores.length ? [...S.stores].sort((a, b) => a.name.localeCompare(b.name)).map((s) => `<button class="row" data-act="edit-store" data-id="${esc(s.id)}"><div style="min-width:0"><div class="row-name">${esc(s.name)}</div><div class="row-meta">${esc(nameOf(s.manager_id))}</div></div></button>`).join("") : `<div class="empty">No stores yet.</div>`}</div>
+  </section>
+  <section class="sec"><div class="sec-head"><h2>Team</h2><button class="btn sm" data-act="add-person">Add person</button></div>
+    <div class="list">${people.map((uid) => { const p = S.people[uid], n = S.stores.filter((s) => s.manager_id === uid).length;
+      return `<button class="row" data-act="edit-person" data-id="${esc(uid)}"><div style="min-width:0"><div class="row-name">${esc(p.full_name || p.email)}${uid === S.me.id ? " (you)" : ""}</div><div class="row-meta">${esc(ROLE[p.role] || p.role)} · ${n} store${n === 1 ? "" : "s"}</div></div>${p.active ? "" : `<span class="pill bad">Locked</span>`}</button>`; }).join("")}</div>
+    <p class="hint" style="margin:0">Add a person with their email and a temporary password, then text it to them. Locking someone signs them out right away.</p>
   </section>`;
-}
-function vPeople() {
-  const ids = Object.keys(S.people).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
-  return `<section class="sec"><div class="sec-head"><h2>Team</h2><button class="btn sm" data-act="add-person">Add person</button></div>
-    <div class="list">${ids.map((uid) => {
-      const p = S.people[uid], n = S.stores.filter((s) => s.manager_id === uid).length;
-      return `<button class="row" data-act="edit-person" data-id="${esc(uid)}"><div style="min-width:0"><div class="row-name">${esc(p.full_name || p.email)}${uid === S.me.id ? " (you)" : ""}</div><div class="row-meta">${esc(ROLE[p.role] || p.role)} · ${n} store${n === 1 ? "" : "s"}${p.can_move ? " · can move money" : ""} · ${esc(p.email || "")}</div></div>
-      <span class="pill ${p.active ? "good" : "bad"}">${p.active ? "Active" : "Locked"}</span></button>`;
-    }).join("")}</div></section>
-  <section class="card"><h3>How logins work</h3><p class="hint" style="margin:0">Add a person with their email and a temporary password, then text it to them. They can change it from their name at the top of the screen. Locking someone signs them out of the app and blocks new sign-ins right away.</p></section>`;
 }
 
 /* ---------- 4b. Pay screen (Extra Pay / SPIFF, big buttons, hours → dollars) ---------- */
@@ -454,46 +403,62 @@ function closeSheet() { $("#sheetRoot").innerHTML = ""; S.sheet = null; }
 const head = (t, sub) => `<div class="sheet-head"><div>${sub ? `<div class="label">${sub}</div>` : ""}<h2>${t}</h2></div><button class="x" type="button" data-close aria-label="Close">×</button></div>`;
 const say = (el, t, err) => { if (!el) return; el.className = "msg " + (err ? "err" : "ok"); el.textContent = t; };
 
-function storeSheet(id) {
-  const s = S.stores.find((x) => x.id === id); if (!s) return closeSheet();
-  const p = pace();
-  const mine = S.spend.filter((e) => e.store_id === id).sort((a, b) => String(b.spent_on).localeCompare(String(a.spent_on)) || String(b.created_at).localeCompare(String(a.created_at)));
-  const mv = S.moves.filter((m) => m.from_store === id || m.to_store === id);
-  const canMv = canMove() && (isAdmin() || visibleStores().length > 1);
-  openSheet(`${head(esc(s.name), esc(monthLabel()) + (seesAll() ? " · " + esc(nameOf(s.manager_id)) : ""))}
-    <div class="list">${activeCats().map((c) => { const b = budgetOf(s, [c.id]), sp = spentOf([id], [c.id]), k = status(sp, b, p.pct);
-      return `<div class="row"><div><div class="row-name">${esc(c.name)}</div><div class="row-meta num">${money(sp)} of ${money(b)}</div></div><div class="right"><div class="row-amt num">${money(b - sp)} left</div><span class="pill ${k}">${STXT[k]}</span></div>${bar(sp, b, p.pct, k)}</div>`; }).join("")}</div>
-    <div class="btn-row">${canMv ? `<button class="btn" data-act="move" data-id="${esc(id)}">Move money</button>` : ""}${isAdmin() ? `<button class="btn ghost" data-act="edit-store" data-id="${esc(id)}">Edit budgets</button>` : ""}</div>
-    ${mv.length ? `<div class="sec"><h3>Reallocations</h3><div class="list">${mv.map(moveRow).join("")}</div></div>` : ""}
-    <div class="sec"><div class="sec-head"><h3>Purchases</h3><span class="hint">${mine.length}</span></div>
-    <div class="list">${mine.length ? mine.map((e) => txRow(e, true)).join("") : `<div class="empty">No purchases logged this month.</div>`}</div></div>`, "store", id);
+function catSheet(id) {
+  const c = S.cats.find((x) => x.id === id); if (!c) return closeSheet();
+  const p = pace(), b = catBudget(c), sp = mktSpent(id), k = status(sp, b, p.pct);
+  const share = S.stores.length ? b / S.stores.length : 0;
+  const byStore = visibleStores().map((s) => ({ s, sp: spentOf([s.id], [id]) })).filter((x) => x.sp > 0).sort((a, z) => z.sp - a.sp);
+  const items = S.spend.filter((e) => e.category_id === id).sort((a, z) => String(z.spent_on).localeCompare(String(a.spent_on)) || String(z.created_at).localeCompare(String(a.created_at))).slice(0, 20);
+  openSheet(`${head(esc(c.name), esc(monthLabel()))}
+    <div class="card"><div><div class="cat-amt num ${sp > b ? "bad" : ""}" style="font-size:36px">${money(b - sp)} left</div><div class="cat-of num">${money(sp)} spent of ${money(b)} · whole market</div></div>${bar(sp, b, p.pct, k)}</div>
+    <div class="sec"><div class="sec-head"><h3>${seesAll() ? "By store" : "Your stores"}</h3>${share > 0 ? `<span class="hint num">Share ${money(share)} each</span>` : ""}</div>
+      <div class="list">${byStore.length ? byStore.map((x) => `<div class="row"><div class="row-name">${esc(x.s.name)}</div><div class="right"><div class="row-amt num">${money(x.sp)}</div>${share > 0 && x.sp > share * SHARE_FLAG ? `<span class="pill warn">Above share</span>` : ""}</div></div>`).join("") : `<div class="empty">No spending yet this month.</div>`}</div></div>
+    <div class="sec"><h3>Latest</h3><div class="list">${items.length ? items.map((e) => txRow(e, false)).join("") : `<div class="empty">Nothing logged.</div>`}</div></div>`, "cat", id);
+}
+function catEditSheet(id) {
+  const c = id === "new" ? { name: "", monthly_budget: "", pays_people: false } : S.cats.find((x) => x.id === id); if (!c) return;
+  openSheet(`${head(id === "new" ? "Add category" : esc(c.name), "Category")}
+    <form class="card" id="catEdit" novalidate>
+      <div class="field"><label for="ce-name">Name</label><input id="ce-name" maxlength="30" value="${esc(c.name)}"></div>
+      <div class="field"><label for="ce-bud">Monthly budget for the whole market ($)</label><input id="ce-bud" inputmode="decimal" value="${esc(c.monthly_budget === "" ? "" : num(c.monthly_budget))}" placeholder="0" style="font-size:24px;min-height:56px"></div>
+      <label class="toggle"><input type="checkbox" id="ce-pay" ${c.pays_people ? "checked" : ""}> Paid to employees (logged on the Pay tab)</label>
+      <div class="btn-row"><button class="btn" type="submit">${id === "new" ? "Add category" : "Save"}</button>${id !== "new" ? `<button class="btn danger" type="button" id="ce-del">Remove</button>` : ""}</div>
+      <div class="msg" id="ce-msg" role="status"></div>
+    </form>`, "form");
+  $("#catEdit").addEventListener("submit", async (e) => {
+    e.preventDefault(); const m = $("#ce-msg"), name = $("#ce-name").value.trim();
+    if (!name) return say(m, "Enter a name.", 1);
+    if (S.cats.some((x) => !x.archived && x.id !== id && x.name.toLowerCase() === name.toLowerCase())) return say(m, "That category already exists.", 1);
+    const row = { name, monthly_budget: round2(Math.max(0, num($("#ce-bud").value))), pays_people: $("#ce-pay").checked };
+    try {
+      if (id === "new") { row.sort = S.cats.reduce((a, x) => Math.max(a, x.sort || 0), 0) + 1; await must(sb.from("categories").insert(row)); }
+      else await must(sb.from("categories").update(row).eq("id", id));
+      closeSheet(); await loadAll(); flash("Saved.");
+    } catch (err) { say(m, /monthly_budget/.test(err.message || "") ? "Run database update 003 first." : errText(err), 1); }
+  });
+  const d = $("#ce-del");
+  if (d) d.addEventListener("click", async () => {
+    if (!d.dataset.armed) { d.dataset.armed = 1; d.textContent = "Tap again to remove"; return; }
+    try { await must(sb.from("categories").update({ archived: true }).eq("id", id)); closeSheet(); await loadAll(); flash(`${c.name} removed. Past entries stay in history.`); } catch (err) { say($("#ce-msg"), errText(err), 1); }
+  });
 }
 function editStoreSheet(id) {
   const s = id === "new" ? { name: "", manager_id: "" } : S.stores.find((x) => x.id === id); if (!s) return;
-  const base = S.budgets[s.id] || {};
   const mgrs = Object.values(S.people).filter((p) => p.role === "manager" || p.id === s.manager_id).sort((a, b) => (a.full_name || "").localeCompare(b.full_name || ""));
-  openSheet(`${head(id === "new" ? "Add store" : "Edit " + esc(s.name), "Monthly budget")}
+  openSheet(`${head(id === "new" ? "Add store" : "Edit " + esc(s.name), "Store")}
     <form class="card" id="storeForm" novalidate>
       <div class="field"><label for="s-name">Store name</label><input id="s-name" maxlength="60" value="${esc(s.name)}" placeholder="e.g. Sandy"></div>
       <div class="field"><label for="s-mgr">Area manager</label><select id="s-mgr"><option value="">Unassigned</option>${mgrs.map((p) => `<option value="${esc(p.id)}" ${p.id === s.manager_id ? "selected" : ""}>${esc(p.full_name || p.email)}</option>`).join("")}</select></div>
-      <div class="field"><span class="flabel">Monthly budget by category ($)</span><div class="budget-grid">${activeCats().map((c) => `<div class="field"><label for="b-${esc(c.id)}" class="hint">${esc(c.name)}</label><input id="b-${esc(c.id)}" data-bcat="${esc(c.id)}" inputmode="decimal" value="${esc(base[c.id] ?? "")}" placeholder="0"></div>`).join("")}</div></div>
-      <div class="hint num" id="s-total"></div>
       <div class="btn-row"><button class="btn" type="submit">${id === "new" ? "Add store" : "Save changes"}</button>${id !== "new" ? `<button class="btn danger" type="button" id="s-del">Remove store</button>` : ""}</div>
       <div class="msg" id="s-msg" role="status"></div>
     </form>`, "form");
-  const f = $("#storeForm");
-  const tot = () => { let t = 0; f.querySelectorAll("[data-bcat]").forEach((i) => (t += num(i.value))); $("#s-total").textContent = "Total: " + money(t) + " / month"; };
-  tot(); f.addEventListener("input", tot);
-  f.addEventListener("submit", async (e) => {
+  $("#storeForm").addEventListener("submit", async (e) => {
     e.preventDefault(); const msg = $("#s-msg"), name = $("#s-name").value.trim();
     if (!name) return say(msg, "Enter a store name.", 1);
     try {
       const row = { name, manager_id: $("#s-mgr").value || null };
-      let storeId = id;
-      if (id === "new") storeId = (await must(sb.from("stores").insert(row).select().single())).id;
+      if (id === "new") await must(sb.from("stores").insert(row));
       else await must(sb.from("stores").update(row).eq("id", id));
-      const rows = [...f.querySelectorAll("[data-bcat]")].map((i) => ({ store_id: storeId, category_id: i.dataset.bcat, amount: Math.max(0, num(i.value)) }));
-      if (rows.length) await must(sb.from("store_budgets").upsert(rows));
       closeSheet(); await loadAll();
     } catch (err) { say(msg, errText(err), 1); }
   });
@@ -503,43 +468,6 @@ function editStoreSheet(id) {
     try { await must(sb.from("stores").delete().eq("id", id)); closeSheet(); await loadAll(); } catch (err) { say($("#s-msg"), errText(err), 1); }
   });
 }
-function moveSheet(fromId) {
-  const pool = isAdmin() ? S.stores : visibleStores();
-  if (pool.length < 2) return;
-  const from = fromId && pool.find((s) => s.id === fromId) ? fromId : pool[0].id;
-  const sorted = [...pool].sort((a, b) => a.name.localeCompare(b.name));
-  const opts = (sel) => sorted.map((s) => `<option value="${esc(s.id)}" ${s.id === sel ? "selected" : ""}>${esc(s.name)}</option>`).join("");
-  const to = (sorted.find((s) => s.id !== from) || {}).id;
-  openSheet(`${head("Move money", esc(monthLabel()) + " only")}
-    <form class="card" id="moveForm" novalidate>
-      <p class="hint" style="margin:0">Shift unused budget from a store that's under to one that's over. It only affects ${esc(monthLabel())}.</p>
-      <div class="field"><label for="m-cat">Category</label><select id="m-cat">${activeCats().map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></div>
-      <div class="grid2"><div class="field"><label for="m-from">From (has extra)</label><select id="m-from">${opts(from)}</select></div>
-      <div class="field"><label for="m-to">To (needs it)</label><select id="m-to">${opts(to)}</select></div></div>
-      <div class="hint num" id="m-info"></div>
-      <div class="field"><label for="m-amt">Amount ($)</label><input id="m-amt" inputmode="decimal" placeholder="0.00"></div>
-      <div class="field"><label for="m-note">Reason <span class="hint">(optional)</span></label><input id="m-note" maxlength="80" placeholder="e.g. Covering buffer replacement"></div>
-      <button class="btn" type="submit">Move money</button><div class="msg" id="m-msg" role="status"></div>
-    </form>`, "form");
-  const f = $("#moveForm");
-  const info = () => {
-    const c = $("#m-cat").value, a = S.stores.find((s) => s.id === $("#m-from").value), b = S.stores.find((s) => s.id === $("#m-to").value);
-    const la = a ? budgetOf(a, [c]) - spentOf([a.id], [c]) : 0, lb = b ? budgetOf(b, [c]) - spentOf([b.id], [c]) : 0;
-    $("#m-info").textContent = `${a ? a.name : ""}: ${money(la)} left · ${b ? b.name : ""}: ${money(lb)} left`;
-    return la;
-  };
-  info(); f.addEventListener("change", info);
-  f.addEventListener("submit", async (e) => {
-    e.preventDefault(); const msg = $("#m-msg"), amt = Math.round(num($("#m-amt").value) * 100) / 100, fr = $("#m-from").value, t = $("#m-to").value;
-    if (fr === t) return say(msg, "Pick two different stores.", 1);
-    if (!(amt > 0)) return say(msg, "Enter an amount greater than $0.", 1);
-    const left = info(); if (amt > left && !isAdmin()) return say(msg, `That's more than ${storeName(fr)} has left (${money(left)}).`, 1);
-    try {
-      await must(sb.from("moves").insert({ month: monthStart(), category_id: $("#m-cat").value, from_store: fr, to_store: t, amount: amt, note: $("#m-note").value.trim() || null }));
-      closeSheet(); await loadAll(); flash(`Moved ${money2(amt)} to ${storeName(t)}.`);
-    } catch (err) { say(msg, errText(err), 1); }
-  });
-}
 function addPersonSheet() {
   openSheet(`${head("Add person", "Team")}
     <form class="card" id="addForm" novalidate>
@@ -547,12 +475,11 @@ function addPersonSheet() {
       <div class="field"><label for="a-email">Email (their login)</label><input id="a-email" type="email" autocomplete="off"></div>
       <div class="field"><label for="a-pw">Temporary password</label><input id="a-pw" autocomplete="off" value="${esc(tempPassword())}"><span class="hint">At least 8 characters. Send it to them; they can change it after signing in.</span></div>
       ${roleSeg("manager")}
-      <label class="toggle"><input type="checkbox" id="p-move"> Can move money between their stores</label>
       <button class="btn" type="submit">Add person</button><div class="msg" id="a-msg" role="status"></div>
     </form>`, "form");
   $("#addForm").addEventListener("submit", async (e) => {
     e.preventDefault(); const msg = $("#a-msg");
-    const body = { action: "create", full_name: $("#a-name").value.trim(), email: $("#a-email").value.trim(), password: $("#a-pw").value, role: $("#addForm").querySelector("input[name=role]:checked").value, can_move: $("#p-move").checked };
+    const body = { action: "create", full_name: $("#a-name").value.trim(), email: $("#a-email").value.trim(), password: $("#a-pw").value, role: $("#addForm").querySelector("input[name=role]:checked").value, can_move: false };
     if (!body.full_name) return say(msg, "Enter their name.", 1);
     if (!body.email.includes("@")) return say(msg, "Enter a valid email.", 1);
     if (body.password.length < 8) return say(msg, "Password must be at least 8 characters.", 1);
@@ -561,7 +488,7 @@ function addPersonSheet() {
 }
 function roleSeg(cur) {
   return `<div class="field"><span class="flabel">Role</span><div class="seg">${Object.entries(ROLE).map(([k, v]) => `<input type="radio" name="role" id="r-${k}" value="${k}" ${cur === k ? "checked" : ""}><label for="r-${k}">${v}</label>`).join("")}</div>
-    <span class="hint">Area Managers see only their assigned stores. District sees every store, read-only. Admins can change everything.</span></div>`;
+    <span class="hint">Everyone sees the market budget. Area Managers see purchases for their own stores only; District sees every store, read-only. Admins can change everything.</span></div>`;
 }
 function personSheet(uid) {
   const p = S.people[uid]; if (!p) return;
@@ -571,8 +498,7 @@ function personSheet(uid) {
     <form class="card" id="personForm" novalidate>
       <div class="field"><label for="p-name">Full name</label><input id="p-name" maxlength="60" value="${esc(p.full_name)}"></div>
       ${self ? "" : roleSeg(p.role)}
-      <label class="toggle"><input type="checkbox" id="p-move" ${p.can_move ? "checked" : ""}> Can move money between their stores</label>
-      <div class="hint">${stores.length ? "Assigned stores: " + stores.map(esc).join(", ") : "No stores assigned. Assign stores from the Stores tab."}</div>
+      <div class="hint">${stores.length ? "Assigned stores: " + stores.map(esc).join(", ") : "No stores assigned. Assign stores in Settings → Stores."}</div>
       <button class="btn" type="submit">Save</button><div class="msg" id="p-msg" role="status"></div>
     </form>
     <form class="card" id="pwForm" novalidate><h3>Reset password</h3>
@@ -584,7 +510,7 @@ function personSheet(uid) {
       <div class="msg" id="ac-msg" role="status"></div></div>`}`, "form");
   $("#personForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const row = { full_name: $("#p-name").value.trim(), can_move: $("#p-move").checked };
+    const row = { full_name: $("#p-name").value.trim() };
     if (!self) row.role = $("#personForm").querySelector("input[name=role]:checked").value;
     try { await must(sb.from("profiles").update(row).eq("id", uid)); closeSheet(); await loadAll(); flash("Saved."); } catch (err) { say($("#p-msg"), errText(err), 1); }
   });
@@ -650,17 +576,19 @@ function flash(t) {
 async function loadAll() {
   if (!S.me) return;
   try {
-    const [cats, stores, budgets, people, spend, moves] = await Promise.all([
+    const [cats, stores, people, spend] = await Promise.all([
       must(sb.from("categories").select("*").order("sort").order("created_at")),
       must(sb.from("stores").select("*").order("name")),
-      must(sb.from("store_budgets").select("*")),
       must(sb.from("profiles").select("id,email,full_name,role,can_move,active")),
       must(sb.from("spend").select("*").gte("spent_on", monthStart()).lt("spent_on", nextMonthStart())),
-      must(sb.from("moves").select("*").eq("month", monthStart())),
       must(sb.from("employees").select("*").order("first_name")),
     ]).then((r) => { S.employees = r.pop(); return r; });
-    S.cats = cats; S.stores = stores; S.spend = spend; S.moves = moves;
-    S.budgets = {}; budgets.forEach((r) => { (S.budgets[r.store_id] = S.budgets[r.store_id] || {})[r.category_id] = num(r.amount); });
+    S.cats = cats; S.stores = stores; S.spend = spend;
+    // Market-wide totals (everyone sees the totals; purchase details stay limited by store).
+    S.mkt = {}; S.mktErr = "";
+    const { data: tot, error: totErr } = await sb.rpc("market_spent", { m: monthStart() });
+    if (totErr) { S.mktErr = totErr.message || "error"; spend.forEach((e) => { S.mkt[e.category_id] = num(S.mkt[e.category_id]) + num(e.amount); }); }
+    else (tot || []).forEach((t) => { S.mkt[t.category_id] = num(t.spent); });
     S.people = {}; people.forEach((p) => { S.people[p.id] = p; });
     if (S.people[S.me.id]) S.me = S.people[S.me.id];
     await loadQueue();
@@ -670,7 +598,7 @@ async function loadAll() {
   render();
 }
 async function saveCats(list) {
-  try { for (const op of list) await must(op); await loadAll(); } catch (err) { say($("#cat-msg"), errText(err), 1); }
+  try { for (const op of list) await must(op); await loadAll(); } catch (err) { flash(errText(err)); }
 }
 function exportCSV() {
   const ids = new Set(visibleStores().map((s) => s.id)), q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -689,14 +617,15 @@ const ICON = {
   market: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-5"/>', home: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-5"/>',
   log: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>', stores: '<path d="M3 10l2-5h14l2 5"/><path d="M4 10v9h16v-9"/><path d="M9 19v-5h6v5"/>',
   pay: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9.5v5M18 9.5v5"/>',
+  settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 19a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 19a6 6 0 0 0-2.5-4.9"/>',
 };
 const TABS = {
-  admin: [["market", "Market"], ["pay", "Pay"], ["log", "Purchases"], ["stores", "Stores"], ["people", "People"]],
-  district: [["market", "Market"], ["pay", "Pay"], ["log", "Purchases"]],
-  manager: [["home", "My stores"], ["pay", "Pay"], ["log", "Purchases"]],
+  admin: [["home", "Market"], ["pay", "Pay"], ["log", "Purchases"], ["settings", "Settings"]],
+  district: [["home", "Market"], ["pay", "Pay"], ["log", "Purchases"]],
+  manager: [["home", "Market"], ["pay", "Pay"], ["log", "Purchases"]],
 };
-const VIEWS = { market: vMarket, home: vHome, pay: vPay, log: vLog, stores: vStores, people: vPeople };
+const VIEWS = { home: vHome, pay: vPay, log: vLog, settings: vSettings };
 
 function gate() {
   if (S.mode === "loading") return `<div class="gate"><div class="spin" aria-label="Loading"></div></div>`;
@@ -724,7 +653,7 @@ function render() {
   $("#nav").hidden = false;
   $("#navIn").style.gridTemplateColumns = `repeat(${tabs.length},1fr)`;
   $("#navIn").innerHTML = tabs.map(([k, l]) => `<button type="button" data-tab="${k}" ${k === S.tab ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">${ICON[k]}</svg>${l}</button>`).join("");
-  if (S.sheet && S.sheet.kind === "store") storeSheet(S.sheet.id);
+  if (S.sheet && S.sheet.kind === "cat") catSheet(S.sheet.id);
 }
 function bindGate() {
   const f = $("#loginForm"); if (!f) return;
@@ -759,29 +688,20 @@ function bindView() {
     } catch (err) { say(msg, errText(err), 1); }
     btn.disabled = false;
   });
-  const cf = $("#catForm");
-  if (cf) cf.addEventListener("submit", (e) => {
-    e.preventDefault(); const n = $("#cat-new").value.trim(); if (!n) return;
-    if (S.cats.some((c) => !c.archived && c.name.toLowerCase() === n.toLowerCase())) return say($("#cat-msg"), "That category already exists.", 1);
-    const sort = S.cats.reduce((a, c) => Math.max(a, c.sort || 0), 0) + 1;
-    const ops = [sb.from("categories").insert({ name: n, sort }).select().single()];
-    saveCats(ops);
-  });
-  document.querySelectorAll("input[name=grp]").forEach((r) => r.addEventListener("change", () => { S.group = r.value; render(); }));
+
 }
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-tab],[data-store],[data-cat],[data-act],[data-del]"); if (!t) return;
+  const t = e.target.closest("[data-tab],[data-catsheet],[data-act],[data-del]"); if (!t) return;
   if (t.dataset.tab) { S.tab = t.dataset.tab; closeSheet(); render(); window.scrollTo(0, 0); return; }
-  if (t.dataset.store) return storeSheet(t.dataset.store);
-  if (t.dataset.cat) { S.cat = S.cat === t.dataset.cat ? "all" : t.dataset.cat; render(); return; }
+  if (t.dataset.catsheet) return catSheet(t.dataset.catsheet);
   if (t.dataset.del) {
     if (!t.classList.contains("armed")) { t.classList.add("armed"); t.textContent = "Tap to confirm"; return; }
     try { await must(sb.from(t.dataset.del).delete().eq("id", t.dataset.id)); await loadAll(); } catch (err) { t.textContent = "Couldn't remove"; }
     return;
   }
   const a = t.dataset.act, id = t.dataset.id;
-  if (a === "move") return moveSheet(id);
+  if (a === "edit-cat") return catEditSheet(id);
   if (a === "edit-store") return editStoreSheet(id);
   if (a === "add-person") return addPersonSheet();
   if (a === "edit-person") return personSheet(id);
@@ -790,18 +710,11 @@ document.addEventListener("click", async (e) => {
   if (a === "pr-undo") return markEntered([id], false);
   if (a === "pr-all") { if (!t.dataset.armed) { t.dataset.armed = 1; t.textContent = `Confirm: mark all ${S.queue.length}`; return; } t.disabled = true; return markEntered(S.queue.map((e) => e.id), true); }
   if (a === "signout") return sb.auth.signOut();
-  if (a === "archive-cat") { if (!t.dataset.armed) { t.dataset.armed = 1; t.textContent = "Confirm"; return; } return saveCats([sb.from("categories").update({ archived: true }).eq("id", id)]); }
-  if (a === "toggle-pay-cat") { const c = S.cats.find((x) => x.id === id); return saveCats([sb.from("categories").update({ pays_people: !c.pays_people }).eq("id", id)]); }
   if (a === "emps") return empListSheet(id || S.pay.storeId);
   if (a === "emp-edit") return empSheet(id);
   if (a === "emp-add") return empSheet("new", t.dataset.store2 || S.pay.storeId);
   if (a === "restore-cat") return saveCats([sb.from("categories").update({ archived: false }).eq("id", id)]);
-  if (a === "rename-cat") {
-    const c = S.cats.find((x) => x.id === id), row = t.closest(".row");
-    row.innerHTML = `<form class="btn-row" style="grid-column:1/-1" id="rn"><input id="rn-v" value="${esc(c.name)}" maxlength="30" style="flex:2;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg)"><button class="btn sm">Save</button></form>`;
-    $("#rn-v").focus();
-    $("#rn").addEventListener("submit", (ev) => { ev.preventDefault(); const v = $("#rn-v").value.trim(); if (v) saveCats([sb.from("categories").update({ name: v }).eq("id", id)]); });
-  }
+
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.sheet) closeSheet(); });
 $("#who").addEventListener("click", accountSheet);

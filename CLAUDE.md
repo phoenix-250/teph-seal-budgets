@@ -21,15 +21,20 @@ see the whole market, edit budgets, manage people, and move money between stores
 - `categories` (name, sort, archived, pays_people) — "removing" sets archived=true; never hard-delete.
   pays_people=true categories (Extra Pay, SPIFF) are logged on the Pay tab; the rest on the Purchases tab.
 - `stores` (name, manager_id → profiles)
-- `store_budgets` (store_id, category_id, amount) — monthly budget, same every month
+- `categories.monthly_budget` (migration 003) — ONE monthly budget per category for the whole market.
+  `store_budgets` is no longer used by the app (kept for history).
 - `employees` (store_id, first_name, last_initial, rate $/hr, active) — FIRST NAME + LAST INITIAL ONLY, never full names,
   SSNs, or bank info. Managers add/edit employees for their own stores; admin for all.
 - `spend` (store_id, category_id, item, vendor, amount, spent_on, employee_id, employee_name, hours, rate, created_by)
   — for pay in hours, amount must equal round(hours × rate, 2) (database check).
   processed / processed_at / processed_by (migration 002): admin marks pay "Entered" in payroll from
   Pay → "To enter". Entered rows stay forever as history; non-admins can't delete them.
-- `moves` (month = first day of month, category_id, from_store, to_store, amount, note, created_by)
-- Effective budget for a store/month = store_budgets + moves in − moves out (computed in `budgetOf` in app.js).
+- `moves` — old "move money between stores" table; no longer used by the app (kept for history).
+- `market_spent(m date)` (migration 003) — security-definer function returning market-wide spend per
+  category for a month, so managers see market totals without seeing other stores' purchase rows.
+- Screens: Market (home: total left, category cards → category sheet with by-store breakdown,
+  "Above their share" = store spent > 1.25 × budget ÷ number of stores), Pay, Purchases, Settings (admin:
+  budgets per category, stores, team).
 
 ## Pay screen
 `vPay()` in app.js (section 4b): store → employee tiles → Hours/Dollars → quick buttons → reason → big Add button.
